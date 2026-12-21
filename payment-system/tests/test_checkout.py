@@ -30,9 +30,11 @@ def test_checkout_creates_pending_order(client, product, monkeypatch, session_fa
     assert body["currency"] == "usd"
     assert body["stripe_account_id"] == "acct_test_123"
 
+    import uuid
+
     # An order row was persisted in 'pending' with the PaymentIntent id.
     with session_factory() as s:
-        order = s.get(Order, body["order_id"])
+        order = s.get(Order, uuid.UUID(body["order_id"]))
         assert order is not None
         assert order.status == OrderStatus.pending
         assert order.amount_minor == 4000

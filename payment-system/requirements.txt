@@ -10,7 +10,7 @@ email-validator==2.2.0          # backs pydantic EmailStr
 # --- Database ---
 SQLAlchemy==2.0.36
 alembic==1.14.0
-psycopg[binary]==3.2.3          # PostgreSQL driver (psycopg 3)
+psycopg[binary]>=3.2.3          # PostgreSQL driver (psycopg 3)
 
 # --- Payments ---
 stripe==11.4.1
