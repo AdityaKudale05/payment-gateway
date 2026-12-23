@@ -5,9 +5,12 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.schemas.refund import RefundRequest, RefundResponse
+from app.security import require_admin
 from app.services import refund_service
 
-router = APIRouter(prefix="/refunds", tags=["refunds"])
+router = APIRouter(
+    prefix="/refunds", tags=["refunds"], dependencies=[Depends(require_admin)]
+)
 
 
 @router.post("", response_model=RefundResponse)

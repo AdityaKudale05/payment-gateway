@@ -48,6 +48,9 @@ def create_checkout(db: Session, req: CheckoutRequest) -> CheckoutResponse:
     if product is None or not product.active:
         raise NotFoundError(f"active product {req.product_id} not found")
 
+    if product.billing_interval is not None:
+        raise ValidationError("this product is a subscription; use POST /subscriptions")
+
     merchant = product.merchant
     amount_minor = product.amount_minor * req.quantity
     currency = product.currency
@@ -65,6 +68,8 @@ def create_checkout(db: Session, req: CheckoutRequest) -> CheckoutResponse:
         id=uuid.uuid4(),
         merchant_id=merchant.id,
         product_id=product.id,
+        quantity=req.quantity,
+        customer_email=req.customer_email,
         amount_minor=amount_minor,
         currency=currency,
         status=OrderStatus.pending,
@@ -84,6 +89,7 @@ def create_checkout(db: Session, req: CheckoutRequest) -> CheckoutResponse:
                 "merchant_id": str(merchant.id),
                 "product_id": str(product.id),
             },
+            receipt_email=req.customer_email,
         )
     except stripe.error.StripeError as exc:  # type: ignore[attr-defined]
         db.rollback()

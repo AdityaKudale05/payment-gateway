@@ -1,16 +1,18 @@
+# Pins have prebuilt wheels for Python 3.11 - 3.14 (no Rust/C toolchain needed).
+
 # --- Web framework ---
-fastapi==0.115.6
-uvicorn[standard]==0.34.0
+fastapi==0.118.0
+uvicorn[standard]==0.37.0
 
 # --- Config / validation ---
-pydantic==2.10.4
-pydantic-settings==2.7.1
+pydantic==2.12.3
+pydantic-settings==2.11.0
 email-validator==2.2.0          # backs pydantic EmailStr
 
 # --- Database ---
-SQLAlchemy==2.0.36
+SQLAlchemy==2.0.44
 alembic==1.14.0
-psycopg[binary]>=3.2.3          # PostgreSQL driver (psycopg 3)
+psycopg[binary]>=3.2.12         # PostgreSQL driver (psycopg 3)
 
 # --- Payments ---
 stripe==11.4.1

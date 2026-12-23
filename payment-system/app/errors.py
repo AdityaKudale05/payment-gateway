@@ -14,6 +14,10 @@ class NotFoundError(DomainError):
     """A requested entity does not exist."""
 
 
+class AuthError(DomainError):
+    """The caller did not present valid admin credentials."""
+
+
 class ConflictError(DomainError):
     """The request conflicts with current state (e.g. already refunded)."""
 

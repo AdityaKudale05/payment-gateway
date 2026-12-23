@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 
 
 class CheckoutRequest(BaseModel):
@@ -14,6 +14,8 @@ class CheckoutRequest(BaseModel):
 
     product_id: uuid.UUID
     quantity: int = Field(default=1, ge=1, le=1000)
+    # Optional: Stripe emails the receipt here.
+    customer_email: EmailStr | None = None
 
 
 class CheckoutResponse(BaseModel):

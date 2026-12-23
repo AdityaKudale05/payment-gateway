@@ -3,8 +3,8 @@ from __future__ import annotations
 import enum
 import uuid
 
-from sqlalchemy import BigInteger, Enum, ForeignKey, String
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import BigInteger, Enum, ForeignKey, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
 
@@ -35,6 +35,13 @@ class Order(Base, TimestampMixin):
         ForeignKey("products.id", ondelete="SET NULL"), nullable=True, index=True
     )
 
+    quantity: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    # Where Stripe sends the receipt. Shown to admins only.
+    customer_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+
+    # Order total (unit price x quantity), fixed at checkout time.
     amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
 
@@ -57,3 +64,17 @@ class Order(Base, TimestampMixin):
     stripe_payment_intent_id: Mapped[str | None] = mapped_column(
         String(255), nullable=True, unique=True, index=True
     )
+
+    merchant: Mapped["Merchant"] = relationship()  # noqa: F821
+    product: Mapped["Product | None"] = relationship()  # noqa: F821
+    refunds: Mapped[list["Refund"]] = relationship(  # noqa: F821
+        order_by="Refund.created_at.desc()", back_populates="order"
+    )
+
+    @property
+    def merchant_name(self) -> str:
+        return self.merchant.name
+
+    @property
+    def product_name(self) -> str | None:
+        return self.product.name if self.product else None

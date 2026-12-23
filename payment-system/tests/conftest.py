@@ -21,6 +21,8 @@ os.environ.update(
         "STRIPE_WEBHOOK_SECRET": "whsec_dummy",
         "PLATFORM_FEE_PERCENT": "10",
         "CORS_ORIGINS": "http://localhost:5173",
+        "ADMIN_API_KEY": "test-admin-key-0123456789",
+        "DEMO_MODE": "false",
     }
 )
 
@@ -31,6 +33,7 @@ from sqlalchemy.orm import sessionmaker  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 import app.models  # noqa: E402,F401  (register all tables on Base.metadata)
+from app.config import get_settings  # noqa: E402
 from app.db.base import Base  # noqa: E402
 from app.db.session import get_db  # noqa: E402
 from app.main import app  # noqa: E402
@@ -69,7 +72,22 @@ app.dependency_overrides[get_db] = _override_get_db
 
 @pytest.fixture
 def client() -> TestClient:
+    """A client signed in as admin."""
+    return TestClient(
+        app, headers={"Authorization": f"Bearer {os.environ['ADMIN_API_KEY']}"}
+    )
+
+
+@pytest.fixture
+def public_client() -> TestClient:
+    """A client with no credentials, like a customer's browser."""
     return TestClient(app)
+
+
+@pytest.fixture
+def demo_mode(monkeypatch):
+    """Turn on DEMO_MODE for one test."""
+    monkeypatch.setattr(get_settings(), "demo_mode", True)
 
 
 @pytest.fixture

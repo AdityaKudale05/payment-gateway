@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.errors import (
+    AuthError,
     ConflictError,
     DomainError,
     NotFoundError,
@@ -32,6 +33,24 @@ app = FastAPI(
     version="1.0.0",
     description="Multi-merchant Stripe Connect payments: checkout, refunds, subscriptions.",
 )
+
+
+@app.middleware("http")
+async def handle_unexpected_errors(request: Request, call_next):
+    """Turn any unhandled exception into a generic 500.
+
+    Registered first so that it runs *inside* the CORS and request-id
+    middleware. The response keeps its CORS headers (without them a browser
+    reports a network failure instead of an error) and the log line keeps its
+    correlation id.
+    """
+    try:
+        return await call_next(request)
+    except Exception:
+        # Never leak internals; log the full trace with the correlation id.
+        logger.exception("unhandled error", extra={"extra": {"path": request.url.path}})
+        return JSONResponse(status_code=500, content=_error_body("internal server error"))
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -68,6 +87,15 @@ async def _handle_not_found(request: Request, exc: NotFoundError):
     return JSONResponse(status_code=404, content=_error_body(str(exc)))
 
 
+@app.exception_handler(AuthError)
+async def _handle_auth(request: Request, exc: AuthError):
+    return JSONResponse(
+        status_code=401,
+        content=_error_body(str(exc)),
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 @app.exception_handler(ConflictError)
 async def _handle_conflict(request: Request, exc: ConflictError):
     return JSONResponse(status_code=409, content=_error_body(str(exc)))
@@ -89,18 +117,13 @@ async def _handle_domain(request: Request, exc: DomainError):
     return JSONResponse(status_code=400, content=_error_body(str(exc)))
 
 
-@app.exception_handler(Exception)
-async def _handle_unexpected(request: Request, exc: Exception):
-    # Never leak internals; log the full trace with the correlation id.
-    logger.exception("unhandled error", extra={"extra": {"path": request.url.path}})
-    return JSONResponse(status_code=500, content=_error_body("internal server error"))
-
-
 # --------------------------------------------------------------------------
 # Routers
 # --------------------------------------------------------------------------
 from app.routes import (  # noqa: E402  (import after app is configured)
+    admin,
     checkout,
+    demo,
     health,
     merchants,
     orders,
@@ -118,8 +141,25 @@ app.include_router(orders.router)
 app.include_router(refunds.router)
 app.include_router(subscriptions.router)
 app.include_router(webhooks.router)
+app.include_router(admin.router)
+app.include_router(demo.router)
 
 
 @app.get("/", tags=["health"])
 def root() -> dict[str, str]:
     return {"service": "payments-api", "status": "ok"}
+
+
+@app.get("/config", tags=["health"])
+def public_config() -> dict[str, bool]:
+    """Non-secret settings the frontend needs before it renders."""
+    return {"demo_mode": get_settings().demo_mode}
+
+
+if settings.demo_mode:
+    logger.warning("DEMO_MODE is on: Stripe is simulated and no real payments are taken")
+elif "your_" in settings.stripe_secret_key:
+    logger.warning(
+        "STRIPE_SECRET_KEY is still the placeholder: checkout will fail. "
+        "Set real test keys, or DEMO_MODE=true to try the app without Stripe"
+    )

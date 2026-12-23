@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-import datetime as dt
 import uuid
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+from app.schemas.common import UtcDatetime
 
 
 class SubscriptionCreateRequest(BaseModel):
@@ -36,4 +37,14 @@ class SubscriptionOut(BaseModel):
     stripe_subscription_id: str
     stripe_price_id: str
     status: str
-    current_period_end: dt.datetime | None
+    current_period_end: UtcDatetime | None
+
+
+class AdminSubscriptionOut(SubscriptionOut):
+    customer_email: str
+    merchant_name: str
+    product_name: str | None
+    amount_minor: int | None
+    currency: str | None
+    billing_interval: str | None
+    created_at: UtcDatetime

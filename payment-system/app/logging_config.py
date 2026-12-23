@@ -49,10 +49,11 @@ def configure_logging(level: str = "INFO") -> None:
     root.addHandler(handler)
     root.setLevel(level.upper())
 
-    # Uvicorn's access log is noisy and unstructured — route it through ours.
-    for noisy in ("uvicorn.access",):
-        logging.getLogger(noisy).handlers.clear()
-        logging.getLogger(noisy).propagate = True
+    # Uvicorn installs plain-text handlers of its own. Drop them on the parent
+    # logger too, or its records stop there and never reach the JSON handler.
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        logging.getLogger(name).handlers.clear()
+        logging.getLogger(name).propagate = True
 
 
 def get_logger(name: str) -> logging.Logger:

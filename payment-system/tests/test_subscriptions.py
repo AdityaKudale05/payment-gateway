@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import stripe
+
 import app.services.stripe_client as stripe_client
 from app.models.subscription import Subscription
 
@@ -108,3 +110,58 @@ def test_out_of_order_event_does_not_resurrect_canceled_subscription(
     with session_factory() as s:
         sub = s.query(Subscription).filter_by(stripe_subscription_id="sub_ooo").one()
         assert sub.status == "canceled"  # stale 'active' was ignored
+
+
+def _subscribe(client, merchant, email="buyer@example.com"):
+    return client.post(
+        "/subscriptions",
+        json={
+            "merchant_id": str(merchant.id),
+            "customer_email": email,
+            "stripe_price_id": "price_123",
+        },
+    )
+
+
+def test_active_subscriber_cannot_be_billed_twice(client, merchant, monkeypatch):
+    _mock_stripe(monkeypatch, status="active")
+    assert _subscribe(client, merchant).status_code == 200
+    # Same person, different capitalisation.
+    assert _subscribe(client, merchant, "Buyer@Example.com").status_code == 409
+
+
+def test_cancel_then_resubscribe(client, merchant, monkeypatch):
+    _mock_stripe(monkeypatch, status="active")
+    keys = []
+    create = stripe_client.create_subscription
+
+    def _create(**k):
+        keys.append(k["idempotency_key"])
+        return create(**k)
+
+    monkeypatch.setattr(stripe_client, "create_subscription", _create)
+    monkeypatch.setattr(
+        stripe_client,
+        "cancel_subscription",
+        lambda **k: _SObj(id=k["subscription_id"], status="canceled", canceled_at=200),
+    )
+
+    sub_id = _subscribe(client, merchant).json()["subscription_id"]
+    canceled = client.post(f"/subscriptions/{sub_id}/cancel")
+    assert canceled.status_code == 200
+    assert canceled.json()["status"] == "canceled"
+    assert client.post(f"/subscriptions/{sub_id}/cancel").status_code == 409
+
+    assert _subscribe(client, merchant).status_code == 200
+    # A fresh key, or Stripe would replay the canceled subscription.
+    assert keys[0] != keys[1]
+
+
+def test_customer_creation_failure_is_502(client, merchant, monkeypatch):
+    """Regression: a Stripe error here used to surface as a 500."""
+
+    def _boom(**_):
+        raise stripe.error.InvalidRequestError("no such account", param=None)
+
+    monkeypatch.setattr(stripe_client, "create_customer", _boom)
+    assert _subscribe(client, merchant).status_code == 502

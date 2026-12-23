@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO")
     cors_origins: str = Field(default="http://localhost:5173")
 
+    # Shared secret for the admin console and every privileged endpoint.
+    admin_api_key: str = Field(..., min_length=16)
+
+    # Simulate Stripe locally (no account, no network, no real money).
+    demo_mode: bool = Field(default=False)
+
     # --- Database ---
     database_url: str = Field(...)
 
@@ -47,6 +53,17 @@ class Settings(BaseSettings):
         if not 0 <= v < 100:
             raise ValueError("PLATFORM_FEE_PERCENT must be between 0 and 100")
         return v
+
+    @model_validator(mode="after")
+    def _demo_mode_is_never_live(self) -> "Settings":
+        """Demo mode lets anyone mark an order paid, so it must never be live."""
+        if self.demo_mode and (
+            self.is_production or self.stripe_secret_key.startswith(("sk_live_", "rk_live_"))
+        ):
+            raise ValueError(
+                "DEMO_MODE cannot be combined with APP_ENV=production or a live Stripe key"
+            )
+        return self
 
     @property
     def cors_origin_list(self) -> list[str]:

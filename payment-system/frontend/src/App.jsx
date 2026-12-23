@@ -1,167 +1,90 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { loadStripe } from "@stripe/stripe-js";
-import {
-  Elements,
-  PaymentElement,
-  useElements,
-  useStripe,
-} from "@stripe/react-stripe-js";
-import { api, formatMoney } from "./api.js";
+import React, { useEffect, useState } from "react";
+import { Link, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
+import { api } from "./api.js";
+import { Brand, EmptyState } from "./components/ui.jsx";
+import Store from "./pages/Store.jsx";
+import Checkout from "./pages/Checkout.jsx";
+import Receipt from "./pages/Receipt.jsx";
+import AdminLayout from "./pages/admin/AdminLayout.jsx";
+import Dashboard from "./pages/admin/Dashboard.jsx";
+import Orders from "./pages/admin/Orders.jsx";
+import OrderDetail from "./pages/admin/OrderDetail.jsx";
+import Products from "./pages/admin/Products.jsx";
+import Subscriptions from "./pages/admin/Subscriptions.jsx";
+import Merchants from "./pages/admin/Merchants.jsx";
 
-const box = {
-  maxWidth: 520,
-  margin: "40px auto",
-  fontFamily: "system-ui, sans-serif",
-  color: "#1a1a2e",
-};
-const btn = {
-  padding: "10px 16px",
-  borderRadius: 8,
-  border: "none",
-  background: "#635bff",
-  color: "white",
-  fontWeight: 600,
-  cursor: "pointer",
-};
-
-// The actual card form. Rendered inside <Elements> once we have a clientSecret.
-function CheckoutForm({ orderId, onPaid }) {
-  const stripe = useStripe();
-  const elements = useElements();
-  const [error, setError] = useState(null);
-  const [busy, setBusy] = useState(false);
-
-  async function handleSubmit(e) {
-    e.preventDefault();
-    if (!stripe || !elements) return;
-    setBusy(true);
-    setError(null);
-
-    // Confirm the payment. redirect:"if_required" keeps us on-page for cards
-    // that don't need a redirect (most test cards).
-    const { error: confirmError } = await stripe.confirmPayment({
-      elements,
-      redirect: "if_required",
-    });
-
-    if (confirmError) {
-      setError(confirmError.message || "Payment failed");
-      setBusy(false);
-      return;
-    }
-
-    // Payment confirmed on Stripe's side. The authoritative status comes from
-    // our webhook updating the order; poll our own API for it.
-    for (let i = 0; i < 10; i++) {
-      const order = await api.getOrder(orderId);
-      if (order.status === "paid") {
-        onPaid(order);
-        return;
-      }
-      if (order.status === "failed") {
-        setError("Payment failed.");
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-    setBusy(false);
-  }
-
+function StoreLayout({ demo }) {
   return (
-    <form onSubmit={handleSubmit}>
-      <PaymentElement />
-      {error && <p style={{ color: "#e5424d" }}>{error}</p>}
-      <button style={{ ...btn, marginTop: 16 }} disabled={!stripe || busy}>
-        {busy ? "Processing…" : "Pay now"}
-      </button>
-    </form>
+    <div className="store">
+      <header className="store-bar">
+        <div className="wrap store-bar-in">
+          <Brand to="/" />
+          <Link className="quiet-link" to="/admin">
+            Merchant console
+          </Link>
+        </div>
+      </header>
+      <main className="wrap store-main">
+        <Outlet />
+      </main>
+      {!demo && (
+        <footer className="wrap store-foot">
+          Card details go straight to Stripe and never reach this server.
+        </footer>
+      )}
+    </div>
   );
 }
 
 export default function App() {
-  const [products, setProducts] = useState([]);
-  const [checkout, setCheckout] = useState(null); // {client_secret, publishable_key, ...}
-  const [paidOrder, setPaidOrder] = useState(null);
-  const [error, setError] = useState(null);
+  const [demo, setDemo] = useState(false);
+  const { pathname } = useLocation();
 
   useEffect(() => {
-    api.listProducts().then(setProducts).catch((e) => setError(e.message));
+    // If this fails, the page's own request reports the problem.
+    api.config().then((c) => setDemo(c.demo_mode)).catch(() => {});
   }, []);
 
-  // loadStripe must be called with the publishable key returned by /checkout.
-  const stripePromise = useMemo(
-    () => (checkout ? loadStripe(checkout.publishable_key) : null),
-    [checkout]
-  );
-
-  async function startCheckout(productId) {
-    setError(null);
-    try {
-      setCheckout(await api.createCheckout(productId, 1));
-    } catch (e) {
-      setError(e.message);
-    }
-  }
-
-  if (paidOrder) {
-    return (
-      <div style={box}>
-        <h1>✅ Payment complete</h1>
-        <p>
-          Order <code>{paidOrder.id}</code> is now{" "}
-          <strong>{paidOrder.status}</strong>.
-        </p>
-        <p>{formatMoney(paidOrder.amount_minor, paidOrder.currency)}</p>
-        <button style={btn} onClick={() => { setPaidOrder(null); setCheckout(null); }}>
-          Buy something else
-        </button>
-      </div>
-    );
-  }
-
-  if (checkout && stripePromise) {
-    return (
-      <div style={box}>
-        <h1>Checkout</h1>
-        <p>
-          Paying {formatMoney(checkout.amount_minor, checkout.currency)} to
-          merchant account <code>{checkout.stripe_account_id}</code>
-        </p>
-        <Elements stripe={stripePromise} options={{ clientSecret: checkout.client_secret }}>
-          <CheckoutForm orderId={checkout.order_id} onPaid={setPaidOrder} />
-        </Elements>
-      </div>
-    );
-  }
+  useEffect(() => {
+    // Braces matter: Chrome's scrollTo returns a promise, and React would treat
+    // a returned value as the cleanup function.
+    window.scrollTo(0, 0);
+  }, [pathname]);
 
   return (
-    <div style={box}>
-      <h1>Products</h1>
-      {error && <p style={{ color: "#e5424d" }}>{error}</p>}
-      {products.length === 0 && <p>No products yet. Create one via the API.</p>}
-      <ul style={{ listStyle: "none", padding: 0 }}>
-        {products.map((p) => (
-          <li
-            key={p.id}
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              padding: "12px 0",
-              borderBottom: "1px solid #eee",
-            }}
-          >
-            <span>
-              <strong>{p.name}</strong>
-              <br />
-              <small>{formatMoney(p.amount_minor, p.currency)}</small>
-            </span>
-            <button style={btn} onClick={() => startCheckout(p.id)}>
-              Buy
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
+    <>
+      {demo && (
+        <p className="demo-bar">
+          <strong>Demo mode.</strong> Payments are simulated and no money moves.
+        </p>
+      )}
+      <Routes>
+        <Route element={<StoreLayout demo={demo} />}>
+          <Route index element={<Store />} />
+          <Route path="checkout/:productId" element={<Checkout demo={demo} />} />
+          <Route path="orders/:id" element={<Receipt kind="order" />} />
+          <Route path="subscriptions/:id" element={<Receipt kind="subscription" />} />
+          <Route
+            path="*"
+            element={
+              <EmptyState title="Page not found">
+                <Link className="btn" to="/">
+                  Browse products
+                </Link>
+              </EmptyState>
+            }
+          />
+        </Route>
+        <Route path="admin" element={<AdminLayout />}>
+          <Route index element={<Dashboard />} />
+          <Route path="orders" element={<Orders />} />
+          <Route path="orders/:id" element={<OrderDetail />} />
+          <Route path="products" element={<Products />} />
+          <Route path="subscriptions" element={<Subscriptions />} />
+          <Route path="merchants" element={<Merchants />} />
+          <Route path="*" element={<Navigate to="/admin" replace />} />
+        </Route>
+      </Routes>
+    </>
   );
 }

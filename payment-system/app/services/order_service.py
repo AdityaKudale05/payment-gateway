@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy.orm import Session, joinedload
 
 from app.errors import NotFoundError
 from app.logging_config import get_logger
 from app.models.order import Order, OrderStatus
+from app.models.product import Product
 
 logger = get_logger(__name__)
 
@@ -29,6 +30,49 @@ def get_order(db: Session, order_id: uuid.UUID) -> Order:
     if order is None:
         raise NotFoundError(f"order {order_id} not found")
     return order
+
+
+def list_orders(
+    db: Session,
+    *,
+    status: OrderStatus | None = None,
+    merchant_id: uuid.UUID | None = None,
+    query: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> tuple[list[Order], int]:
+    """One page of orders, newest first, plus the total that match."""
+    conditions = []
+    if status is not None:
+        conditions.append(Order.status == status)
+    if merchant_id is not None:
+        conditions.append(Order.merchant_id == merchant_id)
+    if query and (q := query.strip()):
+        matches = [
+            Order.customer_email.icontains(q, autoescape=True),
+            Order.stripe_payment_intent_id == q,
+            Order.product.has(Product.name.icontains(q, autoescape=True)),
+        ]
+        try:
+            matches.append(Order.id == uuid.UUID(q))
+        except ValueError:
+            # The UI shows the first 8 characters. Both PostgreSQL (dashed) and
+            # SQLite (plain hex) render those identically.
+            if len(q) <= 8:
+                matches.append(cast(Order.id, String).istartswith(q, autoescape=True))
+        conditions.append(or_(*matches))
+
+    total = db.scalar(select(func.count()).select_from(Order).where(*conditions)) or 0
+    stmt = (
+        select(Order)
+        .where(*conditions)
+        .options(joinedload(Order.merchant), joinedload(Order.product))
+        # id breaks ties so paging never repeats or skips a row.
+        .order_by(Order.created_at.desc(), Order.id)
+        .limit(limit)
+        .offset(offset)
+    )
+    return list(db.scalars(stmt).all()), total
 
 
 def _lock_by_payment_intent(db: Session, payment_intent_id: str) -> Order | None:

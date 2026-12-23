@@ -1,7 +1,7 @@
 # Payments API — multi-merchant Stripe Connect
 
 A small, production-minded payment service built with **FastAPI + PostgreSQL +
-Stripe**, plus a minimal **React** checkout page.
+Stripe**, with a **React** storefront and merchant console.
 
 It supports **one-time payments**, **refunds**, and **subscriptions** across
 **multiple merchants** (Stripe Connect destination charges) and **multiple
@@ -12,17 +12,48 @@ currencies**. Raw card data never touches this server — the frontend uses
 
 ## Table of contents
 
-1. [Architecture & design decisions](#architecture--design-decisions)
-2. [Project structure](#project-structure)
-3. [Prerequisites](#prerequisites)
-4. [Local setup](#local-setup)
-5. [Seed data & run the flow](#seed-data--run-the-flow)
-6. [Testing the webhook with the Stripe CLI](#testing-the-webhook-with-the-stripe-cli)
-7. [Subscriptions](#subscriptions)
-8. [Refunds](#refunds)
-9. [Running the tests](#running-the-tests)
-10. [How the non-functional requirements are met](#how-the-non-functional-requirements-are-met)
-11. [API reference](#api-reference)
+1. [Try it without a Stripe account](#try-it-without-a-stripe-account)
+2. [Architecture & design decisions](#architecture--design-decisions)
+3. [Project structure](#project-structure)
+4. [Prerequisites](#prerequisites)
+5. [Local setup](#local-setup)
+6. [Seed data & run the flow](#seed-data--run-the-flow)
+7. [Merchant console](#merchant-console)
+8. [Testing the webhook with the Stripe CLI](#testing-the-webhook-with-the-stripe-cli)
+9. [Subscriptions](#subscriptions)
+10. [Refunds](#refunds)
+11. [Running the tests](#running-the-tests)
+12. [How the non-functional requirements are met](#how-the-non-functional-requirements-are-met)
+13. [API reference](#api-reference)
+
+---
+
+## Try it without a Stripe account
+
+Demo mode simulates Stripe, so checkout, declines, refunds and subscriptions all
+work offline. Nothing is charged, and the app shows a banner saying so.
+
+Follow [Local setup](#local-setup) with these values in `.env`:
+
+```bash
+DATABASE_URL=sqlite:///./payments.db
+ADMIN_API_KEY=<any secret of 16+ characters>
+DEMO_MODE=true
+```
+
+Then fill the empty database with sample merchants, products and past orders:
+
+```bash
+alembic upgrade head
+python -m app.seed_demo
+```
+
+A simulated payment sends the same events through the same webhook handler that
+real ones use; only the call to Stripe is replaced (`app/services/demo_gateway.py`).
+The API refuses to start in demo mode with `APP_ENV=production` or a live key.
+
+**Moving to real Stripe test keys:** set `DEMO_MODE=false` and start with a fresh
+database. The sample merchants have made-up account ids that Stripe will reject.
 
 ---
 
@@ -36,6 +67,7 @@ currencies**. Raw card data never touches this server — the frontend uses
 | Card data | **Stripe Elements + PaymentIntents** | We only ever see a `client_secret`; card data goes straight to Stripe. |
 | Idempotency | `processed_events` ledger + Stripe idempotency keys | Safe against Stripe's at-least-once webhook retries. |
 | Transactions | State change + idempotency record commit **atomically** | No half-applied webhooks. |
+| Admin access | One shared secret, `ADMIN_API_KEY`, sent as a bearer token | Guards refunds, catalogue edits and customer data; customer endpoints stay public. |
 | Errors | Domain exceptions mapped centrally to HTTP codes | Services stay HTTP-agnostic. |
 | Logging | **Structured JSON** with a per-request correlation id | Greppable, aggregator-friendly. |
 
@@ -75,15 +107,20 @@ payment-system/
 │   ├── config.py               # env-driven settings (pydantic-settings)
 │   ├── logging_config.py       # structured JSON logging + request id
 │   ├── errors.py               # domain exceptions
+│   ├── security.py             # admin key check
+│   ├── seed_demo.py            # sample data for demo mode
 │   ├── db/                     # base, engine, session
-│   ├── models/                 # merchant, product, order, customer, subscription, processed_event
+│   ├── models/                 # merchant, product, order, refund, customer, subscription, processed_event
 │   ├── schemas/                # Pydantic models
-│   ├── services/               # stripe_client, checkout, order, refund, subscription, webhook
-│   ├── routes/                 # products, checkout, orders, refunds, subscriptions, webhooks, health
+│   ├── services/               # stripe_client, demo_gateway, checkout, order, product, refund, stats, subscription, webhook
+│   ├── routes/                 # products, checkout, orders, refunds, subscriptions, webhooks, admin, demo, health
 │   └── utils/money.py          # integer-money + currency helpers
-├── alembic/                    # migration environment + initial migration
+├── alembic/                    # migration environment + migrations
 ├── tests/                      # pytest suite (Stripe mocked)
-├── frontend/                   # minimal React + Vite + Stripe Elements checkout
+├── frontend/src/               # React + Vite
+│   ├── pages/                  # store, checkout, receipt
+│   ├── pages/admin/            # merchant console
+│   └── components/             # shared UI, revenue chart
 ├── requirements.txt
 ├── alembic.ini
 ├── pytest.ini
@@ -95,9 +132,12 @@ payment-system/
 
 ## Prerequisites
 
-- **Python 3.11+**
-- **PostgreSQL 13+**
-- **Node 18+** (for the React frontend)
+- **Python 3.11+** (tested on 3.13 and 3.14)
+- **PostgreSQL 13+**, or SQLite for trying it out
+- **Node 20+** (for the React frontend)
+
+For real payments you also need:
+
 - A **Stripe account** in test mode + the **Stripe CLI**
   (<https://docs.stripe.com/stripe-cli>)
 - For Connect testing, at least one **connected account** id (`acct_...`). In
@@ -128,6 +168,7 @@ Fill in `.env`:
 - `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY` — from the Stripe Dashboard (test mode)
 - `STRIPE_WEBHOOK_SECRET` — from `stripe listen` (see below)
 - `PLATFORM_FEE_PERCENT` — application-fee % the platform keeps (e.g. `10`)
+- `ADMIN_API_KEY` — a long random secret; you sign in to the console with it
 
 Create the database and run migrations:
 
@@ -157,18 +198,23 @@ npm run dev
 
 ## Seed data & run the flow
 
-Create a merchant (uses an existing Connect account id) and a product:
+Create a merchant (uses an existing Connect account id) and a product. You can do
+both in the [merchant console](#merchant-console), or with the API:
 
 ```bash
+export ADMIN_API_KEY=...         # the value from .env
+
 # 1) Register a merchant
-curl -s localhost:8000/merchants -H 'content-type: application/json' -d '{
+curl -s localhost:8000/merchants -H "authorization: Bearer $ADMIN_API_KEY" \
+  -H 'content-type: application/json' -d '{
   "name": "Acme Co",
   "stripe_account_id": "acct_123YOURCONNECTEDACCOUNT",
   "default_currency": "usd"
 }'
 
 # 2) Create a product ($20.00 = 2000 minor units) — use the merchant id above
-curl -s localhost:8000/products -H 'content-type: application/json' -d '{
+curl -s localhost:8000/products -H "authorization: Bearer $ADMIN_API_KEY" \
+  -H 'content-type: application/json' -d '{
   "merchant_id": "<MERCHANT_ID>",
   "name": "Premium Widget",
   "amount_minor": 2000,
@@ -180,6 +226,21 @@ Now open <http://localhost:5173>, pick the product, and pay with a Stripe test
 card (`4242 4242 4242 4242`, any future expiry, any CVC). The page confirms the
 payment with Stripe, then polls `GET /orders/{id}` — which flips to `paid` once
 the webhook lands.
+
+---
+
+## Merchant console
+
+Open <http://localhost:5173/admin> and sign in with `ADMIN_API_KEY`. The key is
+kept in the tab's session storage and is gone when the tab closes.
+
+- **Overview**: sales, refunds, payment success rate and top products over 7, 30
+  or 90 days. Currencies are never added together; pick one to view.
+- **Orders**: search and filter, open an order, refund all or part of it.
+- **Products**: add, edit, archive and restore. Archived products leave the store
+  but stay on past orders.
+- **Subscriptions**: see who is subscribed to what, and cancel.
+- **Merchants**: register connected Stripe accounts.
 
 ---
 
@@ -221,8 +282,23 @@ Dashboard, or replaying the same id). The endpoint returns
 
 ## Subscriptions
 
-Subscriptions run on the merchant's **connected account**. Create a recurring
-**Price** in Stripe (Dashboard or API) on that account first, then:
+Subscriptions run on the merchant's **connected account**. Create a product with a
+`billing_interval` of `month` or `year` and the API creates the matching recurring
+**Price** in Stripe, so the advertised price is always the one charged:
+
+```bash
+curl -s localhost:8000/products -H "authorization: Bearer $ADMIN_API_KEY" \
+  -H 'content-type: application/json' -d '{
+  "merchant_id": "<MERCHANT_ID>",
+  "name": "Pro plan",
+  "amount_minor": 900,
+  "currency": "usd",
+  "billing_interval": "month"
+}'
+```
+
+It then appears in the store with a Subscribe button. To start a subscription
+yourself, pass the `stripe_price_id` from the response:
 
 ```bash
 curl -s localhost:8000/subscriptions -H 'content-type: application/json' -d '{
@@ -236,6 +312,9 @@ The response includes a `client_secret` for the first invoice's PaymentIntent �
 confirm it on the frontend exactly like a one-time payment. Subscription status
 is then kept in sync by the `customer.subscription.*` and `invoice.*` webhooks.
 
+A customer who already has the plan gets a `409` instead of being billed twice.
+Cancel with `POST /subscriptions/{id}/cancel` (admin); it takes effect right away.
+
 ---
 
 ## Refunds
@@ -244,12 +323,14 @@ Refund a paid order (full when `amount_minor` is omitted, else partial):
 
 ```bash
 # Full refund
-curl -s localhost:8000/refunds -H 'content-type: application/json' -d '{
+curl -s localhost:8000/refunds -H "authorization: Bearer $ADMIN_API_KEY" \
+  -H 'content-type: application/json' -d '{
   "order_id": "<ORDER_ID>"
 }'
 
 # Partial refund of 500 minor units
-curl -s localhost:8000/refunds -H 'content-type: application/json' -d '{
+curl -s localhost:8000/refunds -H "authorization: Bearer $ADMIN_API_KEY" \
+  -H 'content-type: application/json' -d '{
   "order_id": "<ORDER_ID>", "amount_minor": 500
 }'
 ```
@@ -266,10 +347,16 @@ Stripe idempotency key). Pass an optional `client_request_id` to make a network
 *retry* of one logical refund idempotent:
 
 ```bash
-curl -s localhost:8000/refunds -H 'content-type: application/json' -d '{
+curl -s localhost:8000/refunds -H "authorization: Bearer $ADMIN_API_KEY" \
+  -H 'content-type: application/json' -d '{
   "order_id": "<ORDER_ID>", "amount_minor": 500, "client_request_id": "req-abc-123"
 }'
 ```
+
+Each refund is stored in the `refunds` table. If Stripe rejects one it is marked
+`failed` and the amount is available again. If Stripe never answers (a timeout),
+the money may already be moving, so it stays `pending` with the amount held until
+you retry it, either from the order page or with the same `client_request_id`.
 
 ---
 
@@ -291,7 +378,14 @@ Covered:
   transitions, **duplicate event ignored**, `failed` never overrides `paid`,
   missing/invalid signature → 400, unknown event type still recorded.
 - **Refunds** (`tests/test_refunds.py`) — full/partial, over-refund → 422,
-  refunding a pending/refunded order → 409.
+  refunding a pending/refunded order → 409, retries counted once, rejected vs
+  unconfirmed refunds.
+- **Subscriptions** (`tests/test_subscriptions.py`) — creation, no double billing,
+  cancel and re-subscribe, out-of-order events.
+- **Admin** (`tests/test_admin.py`) — every privileged endpoint rejects missing and
+  wrong keys, catalogue edits, order search, dashboard figures.
+- **Demo mode** (`tests/test_demo.py`) — complete flows, off by default, and never
+  able to touch a real payment.
 - **Money/currency** (`tests/test_money.py`) — normalization, zero-/three-decimal
   rules, positive-amount and bool-rejection edge cases.
 
@@ -323,6 +417,9 @@ Covered:
   internal errors never leak details to the client.
 - **Input validation** — Pydantic v2 models validate every request body, with a
   custom currency validator and positive-amount constraints.
+- **Access control** — refunds, catalogue changes, cancellations and all listings
+  need the admin key, compared in constant time. The public order lookup leaves out
+  the customer's email.
 - **Secrets** — all secrets come from environment variables via
   `pydantic-settings`; nothing is hardcoded. `.env` is git-ignored;
   `.env.example` documents every variable.
@@ -334,14 +431,24 @@ Covered:
 | Method | Path | Purpose |
 |---|---|---|
 | `GET`  | `/health`, `/health/ready` | Liveness / readiness |
-| `POST` | `/merchants` | Register a merchant (connected account) |
+| `GET`  | `/config` | Whether demo mode is on |
+| `POST` | `/merchants` 🔒 | Register a merchant (connected account) |
 | `GET`  | `/products` | List active products (`?merchant_id=` optional) |
-| `POST` | `/products` | Create a product (price in minor units) |
+| `GET`  | `/products/{id}` | Look up one active product |
+| `POST` | `/products` 🔒 | Create a product (price in minor units) |
+| `PATCH` | `/products/{id}` 🔒 | Edit, archive or restore a product |
 | `POST` | `/checkout` | Create pending order + PaymentIntent, return client secret |
 | `GET`  | `/orders/{id}` | Look up an order's status |
-| `POST` | `/refunds` | Refund an order (full or partial) |
+| `POST` | `/refunds` 🔒 | Refund an order (full or partial) |
 | `POST` | `/subscriptions` | Create a subscription, return first-payment secret |
 | `GET`  | `/subscriptions/{id}` | Look up a subscription |
+| `POST` | `/subscriptions/{id}/cancel` 🔒 | Cancel a subscription immediately |
 | `POST` | `/webhooks/stripe` | Receive & verify Stripe events (idempotent) |
+| `GET`  | `/admin/stats` 🔒 | Dashboard figures (`?days=`, `?currency=`) |
+| `GET`  | `/admin/orders`, `/admin/orders/{id}` 🔒 | Search orders; one order with its refunds |
+| `GET`  | `/admin/products`, `/admin/merchants`, `/admin/subscriptions` 🔒 | Full listings |
+| `POST` | `/demo/orders/{id}/pay`, `/demo/subscriptions/{id}/pay` | Simulated payment (404 unless `DEMO_MODE=true`) |
+
+🔒 needs `Authorization: Bearer <ADMIN_API_KEY>`.
 
 Interactive OpenAPI docs are served at `/docs` when the app is running.

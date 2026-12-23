@@ -7,14 +7,19 @@ connected account id so the rest of the flow can be exercised locally.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.errors import ConflictError
 from app.logging_config import get_logger
 from app.models.merchant import Merchant
 from app.schemas.merchant import MerchantCreate, MerchantOut
+from app.security import require_admin
 
-router = APIRouter(prefix="/merchants", tags=["merchants"])
+router = APIRouter(
+    prefix="/merchants", tags=["merchants"], dependencies=[Depends(require_admin)]
+)
 logger = get_logger(__name__)
 
 
@@ -26,7 +31,11 @@ def create_merchant(payload: MerchantCreate, db: Session = Depends(get_db)) -> M
         default_currency=payload.default_currency,
     )
     db.add(merchant)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise ConflictError("a merchant with this Stripe account already exists") from exc
     db.refresh(merchant)
     logger.info("merchant created", extra={"extra": {"merchant_id": str(merchant.id)}})
     return merchant

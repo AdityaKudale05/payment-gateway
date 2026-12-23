@@ -43,6 +43,11 @@ def process_webhook(db: Session, *, payload: bytes, signature_header: str | None
         logger.warning("webhook signature verification failed", extra={"extra": {"error": str(exc)}})
         raise WebhookVerificationError(str(exc)) from exc
 
+    return process_event(db, event)
+
+
+def process_event(db: Session, event: dict[str, Any]) -> dict[str, Any]:
+    """Apply one already-trusted event exactly once."""
     event_id = event["id"]
     event_type = event["type"]
 
@@ -171,6 +176,7 @@ def _on_invoice_payment_failed(db: Session, event: dict[str, Any]) -> None:
 _HANDLERS: dict[str, Callable[[Session, dict[str, Any]], None]] = {
     "payment_intent.succeeded": _on_payment_succeeded,
     "payment_intent.payment_failed": _on_payment_failed,
+    "payment_intent.canceled": _on_payment_failed,
     "charge.refunded": _on_charge_refunded,
     "customer.subscription.created": _on_subscription_event,
     "customer.subscription.updated": _on_subscription_event,

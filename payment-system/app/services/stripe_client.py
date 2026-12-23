@@ -8,6 +8,9 @@ call to Stripe goes through one of these functions, which means:
   * Connect specifics (destination charges, the Stripe-Account header) are
     encapsulated so the service layer reads cleanly.
 
+With ``DEMO_MODE=true`` every call is answered by ``demo_gateway`` instead, so
+the whole app can be exercised without a Stripe account.
+
 We pass an explicit ``idempotency_key`` to every mutating call so that a retried
 request (network blip, our own retry) never creates a duplicate charge/refund.
 """
@@ -18,6 +21,7 @@ from typing import Any
 import stripe
 
 from app.config import get_settings
+from app.services import demo_gateway
 
 _settings = get_settings()
 
@@ -34,12 +38,15 @@ def create_payment_intent(
     application_fee_amount: int,
     idempotency_key: str,
     metadata: dict[str, str],
+    receipt_email: str | None = None,
 ) -> stripe.PaymentIntent:
     """Create a Connect **destination charge** on the platform account.
 
     Funds settle to ``destination_account_id`` and the platform keeps
     ``application_fee_amount`` (in minor units).
     """
+    if get_settings().demo_mode:
+        return demo_gateway.create_payment_intent()
     params: dict[str, Any] = {
         "amount": amount_minor,
         "currency": currency,
@@ -49,6 +56,8 @@ def create_payment_intent(
     }
     if application_fee_amount > 0:
         params["application_fee_amount"] = application_fee_amount
+    if receipt_email:
+        params["receipt_email"] = receipt_email
     return stripe.PaymentIntent.create(idempotency_key=idempotency_key, **params)
 
 
@@ -66,6 +75,8 @@ def create_refund(
     account and refund the application fee proportionally, so the platform and
     merchant are both made whole.
     """
+    if get_settings().demo_mode:
+        return demo_gateway.create_refund()
     params: dict[str, Any] = {
         "payment_intent": payment_intent_id,
         "reverse_transfer": True,
@@ -83,8 +94,32 @@ def create_customer(
     *, email: str, connected_account_id: str, idempotency_key: str
 ) -> stripe.Customer:
     """Create a Customer on the merchant's connected account."""
+    if get_settings().demo_mode:
+        return demo_gateway.create_customer()
     return stripe.Customer.create(
         email=email,
+        idempotency_key=idempotency_key,
+        stripe_account=connected_account_id,
+    )
+
+
+def create_price(
+    *,
+    product_name: str,
+    amount_minor: int,
+    currency: str,
+    interval: str,
+    connected_account_id: str,
+    idempotency_key: str,
+) -> stripe.Price:
+    """Create a recurring Price on the merchant's connected account."""
+    if get_settings().demo_mode:
+        return demo_gateway.create_price()
+    return stripe.Price.create(
+        unit_amount=amount_minor,
+        currency=currency,
+        recurring={"interval": interval},
+        product_data={"name": product_name},
         idempotency_key=idempotency_key,
         stripe_account=connected_account_id,
     )
@@ -105,6 +140,8 @@ def create_subscription(
     an ``incomplete`` state and returns a PaymentIntent whose client secret the
     frontend uses to collect the first payment.
     """
+    if get_settings().demo_mode:
+        return demo_gateway.create_subscription()
     return stripe.Subscription.create(
         customer=customer_id,
         items=[{"price": price_id}],
@@ -115,6 +152,17 @@ def create_subscription(
         metadata=metadata,
         idempotency_key=idempotency_key,
         stripe_account=connected_account_id,
+    )
+
+
+def cancel_subscription(
+    *, subscription_id: str, connected_account_id: str
+) -> stripe.Subscription:
+    """Cancel immediately: no further invoices are raised."""
+    if get_settings().demo_mode:
+        return demo_gateway.cancel_subscription(subscription_id)
+    return stripe.Subscription.cancel(
+        subscription_id, stripe_account=connected_account_id
     )
 
 

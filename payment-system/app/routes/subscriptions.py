@@ -13,6 +13,7 @@ from app.schemas.subscription import (
     SubscriptionCreateResponse,
     SubscriptionOut,
 )
+from app.security import require_admin
 from app.services import subscription_service
 
 router = APIRouter(prefix="/subscriptions", tags=["subscriptions"])
@@ -32,3 +33,15 @@ def get_subscription(subscription_id: uuid.UUID, db: Session = Depends(get_db)) 
     if subscription is None:
         raise NotFoundError(f"subscription {subscription_id} not found")
     return subscription
+
+
+@router.post(
+    "/{subscription_id}/cancel",
+    response_model=SubscriptionOut,
+    dependencies=[Depends(require_admin)],
+)
+def cancel_subscription(
+    subscription_id: uuid.UUID, db: Session = Depends(get_db)
+) -> Subscription:
+    """Cancel a subscription immediately (admin)."""
+    return subscription_service.cancel_subscription(db, subscription_id)
